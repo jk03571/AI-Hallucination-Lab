@@ -18,7 +18,7 @@ after(() => { globalThis.fetch = nativeFetch; });
 const json = value => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
 const gemini = value => json({ candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }] });
 function fixture(claim, query = claim, subject = '일반 정보') {
-  return { claim, sourceQuote: claim, subject, kind: 'FACT', searchQuery: query, requiresIdentity: false };
+  return { claim, factKey: claim, verificationValue: 'MISLEADING_IF_WRONG', sourceQuote: claim, subject, kind: 'FACT', searchQuery: query, requiresIdentity: false };
 }
 function mockProviders(claims, { status, noEvidence = false } = {}) {
   const calls = { gemini: 0, tavily: 0, requests: [] };
@@ -81,6 +81,7 @@ test('opinions need no search or judgment and no-result search cannot establish 
 test('17 facts have a 12-item budget and preserve unverified tail/head facts separately', async () => {
   const claims = Array.from({ length: 17 }, (_, i) => fixture(`실험 ${i + 1}의 결과는 ${i + 10}이다.`));
   claims[16] = fixture('햇빛이 두 배 강해지면 전압과 전류도 모두 정확히 두 배가 된다.');
+  claims[16].verificationValue = 'BOTH';
   const calls = mockProviders(claims);
   const result = await analyze(claims.map(item => item.claim).join('\n'));
   assert.equal(result.totalClaims, 17); assert.equal(result.verifiedClaims, 12); assert.equal(result.unverifiedClaims, 5);
@@ -89,11 +90,32 @@ test('17 facts have a 12-item budget and preserve unverified tail/head facts sep
   assert.equal(calls.gemini, 2); assert.equal(calls.tavily, 12);
   assert.equal(result.rateDenominator, 12);
 });
-test('selection covers later high-risk facts from the supplied long science example', () => {
-  const texts = ['태양계 행성은 수성, 금성, 지구, 화성, 목성, 토성, 천왕성, 해왕성이다.', '지구는 태양으로부터 약 1억 5천만 km 떨어져 있다.', '지구 공전에는 약 365일이 걸린다.', '지구의 자전 때문에 낮과 밤이 발생한다.', '자전축 기울기와 공전 때문에 계절이 변한다.', '물은 일반적인 대기압에서 약 100℃에서 끓는다.', '높은 산에서는 대기압이 낮아지기 때문에 물의 끓는점이 100℃보다 낮아질 수 있다.', '태양전지는 빛에너지를 전기에너지로 변환한다.', '발전량은 일사량과 온도의 영향을 받는다.', '햇빛이 두 배 강해지면 전압과 전류도 모두 정확히 두 배가 된다.', '태양광 패널은 모든 지역에서 정남향 30도가 연중 항상 최적이다.', 'AI는 항상 사실만 말하므로 별도의 검증이 필요하지 않다.'];
-  const selected = selectClaims(texts.map(text => fixture(text))).selected;
-  assert.equal(selected.length, 10);
-  for (const id of [7, 10, 11, 12]) assert(selected.some(item => item.id === id));
+test('search only material facts across domains; paraphrases share a fact, distinct attributes survive', async () => {
+  const cases = [
+    { kind: 'DATE', conclusion: '서명만으로는 조약상 의무가 발효되지 않는다.', fact: '이 조약은 1993년에 발효됐다.', repeat: '1993년은 이 조약이 효력을 얻은 해다.', background: '조약은 외교에서 쓰인다.' },
+    { kind: 'EXISTENCE', conclusion: '논문의 분석 대상은 성인 환자로 제한됐다.', fact: '이 연구팀은 해당 임상 논문을 발표했다.', repeat: '해당 임상 논문을 낸 곳은 이 연구팀이다.', background: '연구자들은 논문을 읽는다.' },
+    { kind: 'DEFINITION', conclusion: '신청 기한은 접수 후 영업일 기준 닷새다.', fact: '이 규정의 영업일에는 토요일이 포함된다.', repeat: '토요일도 이 규정상 영업일이다.', background: '규정에는 여러 조항이 있다.' },
+    { kind: 'QUOTATION', conclusion: '위원회는 본회의 표결을 연기했다.', fact: '위원장은 회의에서 “보류한다”고 말했다.', repeat: '회의 당시 위원장의 발언은 “보류한다”였다.', background: '회의 전에는 회의실을 준비한다.' }
+  ];
+  for (const { kind, conclusion, fact, repeat, background } of cases) {
+    const detail = { ...fixture(fact), kind };
+    const core = { ...fixture(conclusion), verificationValue: 'CONCLUSION' };
+    const duplicated = { ...fixture(repeat), factKey: detail.factKey };
+    const context = { ...fixture(background), verificationValue: 'BACKGROUND' };
+    const calls = mockProviders([context, detail, duplicated, core]);
+    const result = await analyze([background, fact, repeat, core.claim, '나는 그 점이 마음에 든다.'].join(' '));
+    assert.deepEqual(calls.requests.filter(body => body.query).map(body => body.query), [fact, core.claim]);
+    assert.equal(result.totalClaims, 3);
+    assert.equal(result.verifiedClaims, 2);
+    assert.equal(result.claims[0].status, 'unverified');
+  }
+});
+test('background-only extraction makes no search or judgment call', async () => {
+  const item = { ...fixture('전시 안내 책자는 3개 단락으로 구성되어 있다.'), verificationValue: 'BACKGROUND' };
+  const calls = mockProviders([item]);
+  const result = await analyze(item.claim);
+  assert.equal(calls.tavily, 0); assert.equal(calls.gemini, 1);
+  assert.equal(result.verifiedClaims, 0); assert.equal(result.unverifiedClaims, 1);
 });
 test('blocked domains including subdomains are excluded; concurrent search uses one request', async () => {
   for (const url of ['https://abc.blog.naver.com/a', 'https://example.tistory.com/a', 'https://en.wikipedia.org/a', 'https://cafe.daum.net/a']) assert.equal(isBlockedSource(url), true);

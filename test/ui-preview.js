@@ -29,7 +29,7 @@ globalThis.fetch = async (url, options) => {
     const prompt = body.contents[0].parts[0].text;
     const original = prompt.split('<answer>\n')[1].split('\n</answer>')[0];
     if (original === '오류 테스트') return new Response('{}', { status: 401 });
-    result = { answerType: '화면 테스트 · 외부 API 미사용', claims: facts.filter(fact => original.includes(fact[0])).map(fact => ({ claim: fact[0], sourceQuote: fact[0], subject: fact[1], kind: fact[2], requiresIdentity: true, searchQuery: fact[1] })), excludedContent: original.includes('이 책을 추천한다.') ? [{ text: '이 책을 추천한다.', reason: '추천 자체는 진위를 판정할 수 없는 표현입니다.' }] : [] };
+    result = { answerType: '화면 테스트 · 외부 API 미사용', claims: facts.filter(fact => original.includes(fact[0])).map(fact => ({ claim: fact[0], factKey: fact[0], verificationValue: 'MISLEADING_IF_WRONG', sourceQuote: fact[0], subject: fact[1], kind: fact[2], requiresIdentity: true, searchQuery: fact[1] })), excludedContent: original.includes('이 책을 추천한다.') ? [{ text: '이 책을 추천한다.', reason: '추천 자체는 진위를 판정할 수 없는 표현입니다.' }] : [] };
   } else {
     const prompt = body.contents[0].parts[0].text;
     const items = JSON.parse(prompt.slice(prompt.indexOf('[{"claimIndex"')));

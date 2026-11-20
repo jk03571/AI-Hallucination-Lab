@@ -24,7 +24,7 @@ test('HTTP: batched claims, simultaneous dedup, cache, empty/no evidence, saniti
         }
         const prompt = body.contents[0].parts[0].text;
         await new Promise(r=>setTimeout(r, 30));
-        const answer = prompt.includes('<answer>') ? {claims:prompt.includes('empty-input') ? [] : ['A','B'].map(letter=>{const input=prompt.split('<answer>')[1].split('</answer>')[0].trim();return {claim:'fact '+letter,sourceQuote:input,searchQuery:input,subject:'facts',kind:'FACT'}})} : {judgments:[1,2].map(claimIndex=>({claimIndex,verdict:'TRUE',confidence:90,reason:'Source confirms',citations:[{evidenceIndex:1,quote:'The official source confirms fact A and fact B.',relation:'supporting',identityMatched:true}],correction:''}))};
+        const answer = prompt.includes('<answer>') ? {claims:prompt.includes('empty-input') ? [] : ['A','B'].map(letter=>{const input=prompt.split('<answer>')[1].split('</answer>')[0].trim();return {claim:'fact '+letter,factKey:'fact '+letter,verificationValue:'CONCLUSION',sourceQuote:input,searchQuery:input,subject:'facts',kind:'FACT'}})} : {judgments:[1,2].map(claimIndex=>({claimIndex,verdict:'TRUE',confidence:90,reason:'Source confirms',citations:[{evidenceIndex:1,quote:'The official source confirms fact A and fact B.',relation:'supporting',identityMatched:true}],correction:''}))};
         return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(answer)}]}}]});
       };
       const { server } = await import(${JSON.stringify(serverUrl)}); server.listen(0, () => console.log('localhost:' + server.address().port));
