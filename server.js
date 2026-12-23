@@ -3,6 +3,7 @@ import { createLogStreams, createExecution, emitLog, makeEvent } from './verific
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { createGeminiGate, positiveInteger, requestGemini } from './gemini-client.js';
+import { requestGroq } from './groq-client.js';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,7 @@ catch (error) { if (error.code !== 'ENOENT') throw error; }
 
 const port = Number.parseInt(process.env.PORT || '4173', 10);
 const model = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+const groqModel = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 const extractionSafetyLimit = 30;
 // Both reasons independently qualify a fact for search; both together rank first.
 const verificationValue = { BOTH: 2, CONCLUSION: 1, MISLEADING_IF_WRONG: 1, BACKGROUND: 0 };
@@ -28,7 +30,8 @@ const verificationCache = new Map();
 const verificationCacheTtl = 3 * 60 * 1000;
 const usageContext = new AsyncLocalStorage();
 const logStreams = createLogStreams();
-const geminiGate = createGeminiGate({ rpm: positiveInteger(process.env.GEMINI_RPM, 5), rpd: positiveInteger(process.env.GEMINI_RPD, 20), statePath: process.env.GEMINI_USAGE_PATH || join(root, '.runtime', 'gemini-usage.json') });
+const geminiGate = createGeminiGate({ rpm: positiveInteger(process.env.GEMINI_RPM, 5), rpd: positiveInteger(process.env.GEMINI_RPD, 20), statePath: process.env.GEMINI_USAGE_PATH || join(root, '.runtime', 'gemini-usage.json'), maxWaitMs: process.env.GROQ_API_KEY ? 15_000 : 180_000 });
+const groqGate = createGeminiGate({ provider: 'Groq', rpm: positiveInteger(process.env.GROQ_RPM, 10), rpd: positiveInteger(process.env.GROQ_RPD, 100), statePath: process.env.GROQ_USAGE_PATH || join(root, '.runtime', 'groq-usage.json'), dayFor: now => new Date(now).toISOString().slice(0, 10) });
 const staticFiles = new Set(['index.html', 'style.css', 'app.js', 'log-view.js', 'history.js']);
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8' };
 
@@ -61,12 +64,33 @@ async function geminiJson(prompt, schema, purpose) {
       }
     })
   });
-  const response = await requestGemini({ request, gate: geminiGate, usage: usageContext.getStore(), purpose });
+  const response = await requestGemini({ request, gate: geminiGate, usage: usageContext.getStore(), purpose, maxRetries: process.env.GROQ_API_KEY ? 0 : 2 });
   const payload = await response.json().catch(error => { console.error(`[${purpose}] invalid Gemini response`); throw appError('Gemini 응답을 읽지 못했습니다. 잠시 후 다시 시도해주세요.', 502, 'GEMINI_INVALID_RESPONSE'); });
   const text = payload?.candidates?.[0]?.content?.parts?.filter(part => !part.thought).map(part => part.text || '').join('') || '';
   if (!text) throw appError('Gemini가 분석 결과를 반환하지 않았습니다. 다시 시도해주세요.', 502, 'EMPTY_GEMINI');
   return parseJson(text);
 }
+
+// Keep the same extraction/judgment schema and evidence validation for both providers.
+async function aiJson(prompt, schema, purpose) {
+  const usage = usageContext.getStore();
+  if (process.env.GEMINI_API_KEY && !usage.useGroq) {
+    try {
+      const result = await geminiJson(prompt, schema, purpose);
+      usage.models[purpose] = model;
+      return result;
+    } catch (error) {
+      if (!process.env.GROQ_API_KEY || !(error.status === 429 || error.status === 502 || error.code === 'QUOTA_STATE')) throw error;
+      usage.useGroq = true;
+      emitLog('providerFallback', { purpose });
+      console.log(`[verify ${usage.requestId}] Gemini unavailable; switching to Groq (${purpose})`);
+    }
+  }
+  const result = await requestGroq({ prompt, schema, purpose, model: groqModel, key: process.env.GROQ_API_KEY, gate: groqGate, usage, parseJson });
+  usage.models[purpose] = groqModel;
+  return result;
+}
+function usedModels() { return [...new Set(Object.values(usageContext.getStore().models))].join(' + ') || model; }
 
 async function extractClaims(answer) {
   const schema = {
@@ -97,7 +121,7 @@ JSON 객체만 반환하라.
 <answer>
 ${answer}
 </answer>`;
-  const result = await geminiJson(prompt, schema, 'claim-extraction');
+  const result = await aiJson(prompt, schema, 'claim-extraction');
   if (!result || !Array.isArray(result.claims) || result.claims.some(item => !item || typeof item.claim !== 'string')) throw appError('AI가 검증 대상을 올바르게 추출하지 못했습니다. 다시 시도해주세요.', 502, 'INVALID_EXTRACTION');
   if (result.claims.some(item => !Object.hasOwn(verificationValue, item.verificationValue) || !compact(item.factKey))) {
     throw appError('검증 우선순위 또는 중복 식별 정보가 누락되었습니다.', 502, 'INVALID_EXTRACTION');
@@ -252,13 +276,13 @@ citations에는 해당 evidence의 content에 실제 존재하는 연속된 원�
 reason은 한국어로 무엇이 맞거나 틀렸는지 또는 무엇을 아직 확인할 수 없는지 명료하게 설명한다. correction은 FALSE/PARTIALLY_TRUE일 때만 인용된 근거 범위에서 최소한으로 고친 사실을 쓰고, 대체 정보가 근거에 없으면 빈 문자열로 둔다. 불확실한 내용을 확정 문장으로 만들지 않는다. confidence는 0~100의 보수적 모델 평가이며 보정된 확률이 아니다. UNCERTAIN은 0으로 둔다. 모든 항목을 한 번에 판정해 JSON만 반환한다.
 
 ${evidenceText}`;
-  return geminiJson(prompt, schema, 'claim-judgment');
+  return aiJson(prompt, schema, 'claim-judgment');
 }
 
 async function analyzeInternal(answer) {
   emitLog('extraction');
   console.log('[analyze] claim extraction started');
-  if (!process.env.GEMINI_API_KEY) throw appError('Gemini API 키를 설정해주세요. 서버 폴더의 .env에 GEMINI_API_KEY를 입력한 뒤 다시 시작하세요.', 503, 'MISSING_GEMINI_KEY');
+  if (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY) throw appError('Gemini 또는 Groq API 키를 설정해주세요.', 503, 'MISSING_GEMINI_KEY');
   if (!process.env.TAVILY_API_KEY) throw appError('Tavily API 키를 설정해주세요. 서버 폴더의 .env에 TAVILY_API_KEY를 입력한 뒤 다시 시작하세요.', 503, 'MISSING_TAVILY_KEY');
   const cacheKey = answer.trim();
   let extracted;
@@ -267,14 +291,14 @@ async function analyzeInternal(answer) {
   const { discovered: claims, selected, budget } = selectClaims(extracted.claims);
   emitLog('extracted', { total: claims.length, selected: selected.length });
   const claimExtractionCapped = extracted.claims.length >= extractionSafetyLimit;
-  console.log(`[claim-extraction] Gemini success (${claims.length} discovered; ${selected.length} selected; budget ${budget})`);
+  console.log(`[claim-extraction] AI success (${claims.length} discovered; ${selected.length} selected; budget ${budget})`);
   if (claimExtractionCapped) emitLog('cap');
   if (claimExtractionCapped) console.warn(`[claim-extraction] safety cap reached (${extractionSafetyLimit}); additional claims may not have been returned`);
   const analysisDate = new Date().toISOString().slice(0, 10);
   const context = { answerType: extracted.answerType, excludedContent: extracted.excludedContent, extractionWarnings: extracted.extractionWarnings };
   if (!claims.length) {
     emitLog('empty');
-    const emptyResult = { ...context, ...summarize([]), claims: [], claimExtractionCapped, extractionSafetyLimit, contradictionDetected: false, conflictingClaims: [], contradictionExplanation: '', analysisDate, model, searchProvider: 'Tavily' };
+    const emptyResult = { ...context, ...summarize([]), claims: [], claimExtractionCapped, extractionSafetyLimit, contradictionDetected: false, conflictingClaims: [], contradictionExplanation: '', analysisDate, model: usedModels(), searchProvider: 'Tavily' };
     cacheVerification(cacheKey, emptyResult);
     return emptyResult;
   }
@@ -287,7 +311,7 @@ async function analyzeInternal(answer) {
   }));
   emitLog(withEvidence.some(item => item.evidence.length) ? 'judgment' : 'noEvidence');
   const judgmentResult = withEvidence.some(item => item.evidence.length) ? await judgeClaims(withEvidence) : { judgments: [] };
-  console.log(withEvidence.some(item => item.evidence.length) ? '[claim-judgment] Gemini success' : '[claim-judgment] no evidence; Gemini skipped');
+  console.log(withEvidence.some(item => item.evidence.length) ? '[claim-judgment] AI success' : '[claim-judgment] no evidence; AI skipped');
   const judgments = Array.isArray(judgmentResult?.judgments) ? judgmentResult.judgments.filter(item => item && typeof item === 'object') : [];
   const judgmentIndices = new Set(judgments.map(item => Number(item.claimIndex)));
   if (withEvidence.some(item => item.evidence.length) && (judgments.length !== withEvidence.length || judgmentIndices.size !== withEvidence.length || withEvidence.some((_, index) => !judgmentIndices.has(index + 1)))) throw appError('AI가 일부 항목의 판정을 올바르게 반환하지 않았습니다. 다시 시도해주세요.', 502, 'INVALID_JUDGMENT');
@@ -306,7 +330,7 @@ async function analyzeInternal(answer) {
     item.verdict = 'UNCERTAIN'; item.confidence = 0; item.correction = '';
     item.reason = '같은 대상의 존재·신원을 먼저 확인하지 못해, 그 대상에 연결된 정보도 확정하지 않았습니다.';
   }
-  const result = { ...context, ...summarize(normalized), claims: normalized, claimExtractionCapped, extractionSafetyLimit, contradictionDetected: false, conflictingClaims: [], contradictionExplanation: '', analysisDate, model, searchProvider: 'Tavily' };
+  const result = { ...context, ...summarize(normalized), claims: normalized, claimExtractionCapped, extractionSafetyLimit, contradictionDetected: false, conflictingClaims: [], contradictionExplanation: '', analysisDate, model: usedModels(), searchProvider: 'Tavily' };
   cacheVerification(cacheKey, result);
   return result;
 }
@@ -314,7 +338,7 @@ async function analyzeInternal(answer) {
 async function analyze(answer, channel) {
   const execution = createExecution(channel);
   const cacheKey = answer.trim();
-  const usage = { requestId: randomUUID(), geminiCalls: 0, geminiRetries: 0, byPurpose: {}, cacheHit: false, shared: false };
+  const usage = { requestId: randomUUID(), geminiCalls: 0, geminiRetries: 0, groqCalls: 0, models: {}, useGroq: false, byPurpose: {}, cacheHit: false, shared: false };
   try {
     const cached = verificationCache.get(cacheKey);
     if (cached && Date.now() - cached.time < verificationCacheTtl) {
@@ -369,11 +393,11 @@ const server = http.createServer(async (req, res) => {
         if (typeof body.text !== 'string' || !body.text.trim()) throw appError('검증할 답변을 입력해주세요.', 400, 'EMPTY_INPUT');
         if (body.text.length > 16_000) throw appError('입력은 16,000자까지 가능합니다.', 413, 'INPUT_TOO_LONG');
         const result = await analyze(body.text.trim(), channel);
-        channel?.send(makeEvent('done', { calls: result.apiUsage.geminiCalls, retries: result.apiUsage.geminiRetries }));
+        channel?.send(makeEvent('done', { calls: result.apiUsage.geminiCalls, retries: result.apiUsage.geminiRetries, groqCalls: result.apiUsage.groqCalls }));
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(result));
       } catch (error) {
-        channel?.send(makeEvent('error', { code: error.code, status: error.status, calls: error.apiUsage?.geminiCalls, retries: error.apiUsage?.geminiRetries }));
+        channel?.send(makeEvent('error', { code: error.code, status: error.status, calls: error.apiUsage?.geminiCalls, retries: error.apiUsage?.geminiRetries, groqCalls: error.apiUsage?.groqCalls }));
         if (error.retryAfterMs) res.setHeader('Retry-After', Math.ceil(error.retryAfterMs / 1000));
         res.writeHead(error.status || 500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: error.message || '검증 중 오류가 발생했습니다.', code: error.code || 'UNKNOWN_ERROR', apiUsage: error.apiUsage }));
@@ -395,7 +419,8 @@ server.on('error', error => {
   console.error('서버를 시작하지 못했습니다:', error.message); process.exitCode = 1;
 });
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  server.listen(port, () => { console.log(`AI Hallucination Lab running at http://localhost:${server.address().port}`); console.log(`Gemini API key configured: ${Boolean(process.env.GEMINI_API_KEY)}`); console.log(`Tavily API key configured: ${Boolean(process.env.TAVILY_API_KEY)}`); console.log(`Gemini model: ${model}`); });
+  server.listen(port, () => { console.log(`AI Hallucination Lab running at http://localhost:${server.address().port}`); console.log(`Gemini API key configured: ${Boolean(process.env.GEMINI_API_KEY)}`); console.log(`Tavily API key configured: ${Boolean(process.env.TAVILY_API_KEY)}`); console.log(`Gemini model: ${model}`); console.log(`Groq API key configured: ${Boolean(process.env.GROQ_API_KEY)}`); console.log(`Groq model: ${groqModel}`); });
 }
 
 export { server, analyze, extractClaims, selectClaims, searchTavily, geminiJson, isBlockedSource };
+

@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 const quotaError = (message, code, retryAfterMs) => Object.assign(new Error(message), { status: 429, code, retryAfterMs });
 export function positiveInteger(value, fallback) {
   if (value === undefined || value === '') return fallback;
-  if (!/^\d+$/.test(String(value)) || Number(value) < 1) throw new Error('Gemini quota settings must be positive integers');
+  if (!/^\d+$/.test(String(value)) || Number(value) < 1) throw new Error('API quota settings must be positive integers');
   return Number(value);
 }
 export function retryAfterMs(response, now = Date.now()) {
@@ -19,7 +19,7 @@ const quotaDay = now => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lo
 // One gate for every Gemini attempt, including retries and concurrent verifications.
 // The ledger contains counters only. Use one server process per API project.
 export function createGeminiGate({ rpm = 5, rpd = 20, statePath, now = Date.now,
-  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), maxWaitMs = 180_000 } = {}) {
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), maxWaitMs = 180_000, provider = 'Gemini', dayFor = quotaDay } = {}) {
   let tail = Promise.resolve();
   let state;
   let persistTail = Promise.resolve();
@@ -32,8 +32,8 @@ export function createGeminiGate({ rpm = 5, rpd = 20, statePath, now = Date.now,
       state = saved;
       cooldownUntil = saved.cooldownUntil || 0;
     } catch (error) {
-      if (error.code !== 'ENOENT' && statePath) throw Object.assign(new Error('Gemini 사용량 파일을 읽지 못했습니다. 서버의 .runtime 폴더를 확인해주세요.'), { status: 503, code: 'QUOTA_STATE' });
-      state = { day: quotaDay(now()), count: 0, starts: [] };
+      if (error.code !== 'ENOENT' && statePath) throw Object.assign(new Error(`${provider} 사용량 파일을 읽지 못했습니다. 서버의 .runtime 폴더를 확인해주세요.`), { status: 503, code: 'QUOTA_STATE' });
+      state = { day: dayFor(now()), count: 0, starts: [] };
     }
   }
   function persist() {
@@ -50,7 +50,7 @@ export function createGeminiGate({ rpm = 5, rpd = 20, statePath, now = Date.now,
   }
   return {
     async cooldown(ms) { cooldownUntil = Math.max(cooldownUntil, now() + ms); await persist(); },
-    async exhaustDay() { state.blockedDay = quotaDay(now()); await persist(); },
+    async exhaustDay() { state.blockedDay = dayFor(now()); await persist(); },
     acquire(purpose) {
       const operationContext = { purpose };
       const queuedAt = now();
@@ -58,19 +58,19 @@ export function createGeminiGate({ rpm = 5, rpd = 20, statePath, now = Date.now,
         await load();
         while (true) {
           const time = now();
-          if (state.day !== quotaDay(time)) { state.day = quotaDay(time); state.count = 0; }
+          if (state.day !== dayFor(time)) { state.day = dayFor(time); state.count = 0; }
           state.starts = state.starts.filter(start => time - start < 60_100);
-          if (state.count >= rpd || state.blockedDay === state.day) throw quotaError('Gemini 일일 요청 예산에 도달했습니다. Pacific 시간 자정 이후 다시 시도해주세요.', 'GEMINI_DAILY_LIMIT');
+          if (state.count >= rpd || state.blockedDay === state.day) throw quotaError(`${provider} 일일 요청 예산에 도달했습니다. 한도가 초기화된 뒤 다시 시도해주세요.`, `${provider.toUpperCase()}_DAILY_LIMIT`);
           const last = state.starts.at(-1);
           const wait = Math.max(0, cooldownUntil - time,
             last === undefined ? 0 : last + Math.ceil(60_100 / rpm) - time,
             state.starts.length >= rpm ? state.starts[0] + 60_100 - time : 0);
-          if (time - queuedAt + wait > maxWaitMs) throw quotaError('Gemini 요청 대기 시간이 길어졌습니다. 잠시 후 다시 시도해주세요.', 'GEMINI_QUEUE_LIMIT', wait);
-          if (wait > 0) { emitLog('waiting', { purpose: operationContext.purpose, ms: wait }); await sleep(wait); continue; }
+          if (time - queuedAt + wait > maxWaitMs) throw quotaError(`${provider} 요청 대기 시간이 길어졌습니다. 잠시 후 다시 시도해주세요.`, `${provider.toUpperCase()}_QUEUE_LIMIT`, wait);
+          if (wait > 0) { emitLog('waiting', { purpose: operationContext.purpose, ms: wait, provider }); await sleep(wait); continue; }
           state.starts.push(time);
           state.count += 1; // Count failed/429 attempts conservatively, too.
           try { await persist(); }
-          catch { throw Object.assign(new Error('Gemini 사용량을 저장하지 못해 요청을 중단했습니다.'), { status: 503, code: 'QUOTA_STATE' }); }
+          catch { throw Object.assign(new Error(`${provider} 사용량을 저장하지 못해 요청을 중단했습니다.`), { status: 503, code: 'QUOTA_STATE' }); }
           return { dailyUsed: state.count, rpd, rpm };
         }
       });
@@ -120,3 +120,4 @@ export async function requestGemini({ request, gate, usage, purpose, maxRetries 
     throw Object.assign(new Error(message), { status: status === 429 ? 429 : 502, code: status === 429 ? 'GEMINI_RATE_LIMIT' : 'GEMINI_ERROR', retryAfterMs: status === 429 ? delay : undefined });
   }
 }
+

@@ -6,6 +6,7 @@ const errorReasons = {
   GEMINI_DAILY_LIMIT: 'Gemini 일일 예산 소진', GEMINI_QUOTA_EXHAUSTED: 'Gemini 할당량 소진',
   GEMINI_RATE_LIMIT: 'Gemini 요청 한도 초과', GEMINI_QUEUE_LIMIT: 'Gemini 대기 시간 초과',
   GEMINI_NETWORK: 'Gemini 연결 오류', GEMINI_ERROR: 'Gemini 응답 오류',
+  GROQ_RATE_LIMIT: 'Groq 요청 한도 초과', GROQ_DAILY_LIMIT: 'Groq 일일 예산 소진', GROQ_QUEUE_LIMIT: 'Groq 대기 시간 초과', GROQ_NETWORK: 'Groq 연결 오류', GROQ_ERROR: 'Groq 응답 오류', GROQ_AUTH: 'Groq API 인증 오류', GROQ_INVALID_RESPONSE: 'Groq 응답 형식 오류',
   TAVILY_AUTH: '검색 API 인증 오류', TAVILY_RATE_LIMIT: '검색 API 요청 한도 초과',
   TAVILY_NETWORK: '검색 서비스 연결 오류', TAVILY_ERROR: '검색 서비스 응답 오류',
   MISSING_GEMINI_KEY: 'Gemini API 설정 필요', MISSING_TAVILY_KEY: 'Tavily API 설정 필요',
@@ -26,16 +27,20 @@ const templates = {
   searchFallback: () => ['WARNING', 'Tavily HTTP 400 · 본문 옵션을 조정해 다시 검색합니다.'],
   sources: d => [d.count ? 'SUCCESS' : 'WARNING', `주장 ${number(d.claimId)}: 출처 필터링 후 유효 근거 ${number(d.count)}개`],
   judgment: () => ['INFO', '검색 근거를 전체 주장과 일괄 비교합니다.'],
-  noEvidence: () => ['WARNING', '유효한 외부 근거가 없어 Gemini 판정을 생략합니다.'],
+  noEvidence: () => ['WARNING', '유효한 외부 근거가 없어 AI 판정을 생략합니다.'],
+  providerFallback: d => ['WARNING', `${phase(d.purpose)}: Gemini 사용 불가 · Groq로 자동 전환`],
+  groqQueued: d => ['INFO', `${phase(d.purpose)}: Groq 전송 대기열 진입`],
+  groqCall: d => ['INFO', `${phase(d.purpose)}: Groq 호출 ${number(d.calls)}회 · 일일 ${number(d.dailyUsed)}/${number(d.rpd)}회`],
+  groqSuccess: d => ['SUCCESS', `${phase(d.purpose)}: Groq 응답 수신`],
   queued: d => ['INFO', `${phase(d.purpose)}: Gemini 전송 대기열 진입`],
-  waiting: d => ['INFO', `${phase(d.purpose)}: Gemini 전송 한도 대기 ${Math.ceil(number(d.ms) / 1000)}초`],
+  waiting: d => ['INFO', `${phase(d.purpose)}: ${d.provider === 'Groq' ? 'Groq' : 'Gemini'} 전송 한도 대기 ${Math.ceil(number(d.ms) / 1000)}초`],
   call: d => ['INFO', `${phase(d.purpose)}: Gemini 호출 ${number(d.calls)}회 · 이번 시도 ${number(d.attempt)} · 일일 ${number(d.dailyUsed)}/${number(d.rpd)}회`],
   apiSuccess: d => ['SUCCESS', `${phase(d.purpose)}: Gemini 응답 수신`],
   retry: d => ['WARNING', `Gemini HTTP ${number(d.status)} · 재시도 ${number(d.retry)}/${number(d.maxRetries)} · ${Math.ceil(number(d.ms) / 1000)}초 후 재시도`],
-  cache: () => ['SUCCESS', '검증 결과 캐시 재사용 · 추가 Gemini 호출 0회'],
+  cache: () => ['SUCCESS', '검증 결과 캐시 재사용 · 추가 Gemini 호출 0회 · Groq 호출 0회'],
   shared: () => ['INFO', '동일 입력의 진행 중인 검증을 공유합니다. 이후 호출 수는 공유 작업 기준입니다.'],
-  error: d => ['ERROR', `${Object.hasOwn(errorReasons, d.code) ? errorReasons[d.code] : '검증 처리 실패'} · HTTP ${number(d.status) || 500} · Gemini 호출 ${number(d.calls)}회 (재시도 ${number(d.retries)}회 포함)`],
-  done: d => ['SUCCESS', `검증 완료 · 이번 요청의 Gemini 호출 ${number(d.calls)}회 (재시도 ${number(d.retries)}회 포함)`],
+  error: d => ['ERROR', `${Object.hasOwn(errorReasons, d.code) ? errorReasons[d.code] : '검증 처리 실패'} · HTTP ${number(d.status) || 500} · Gemini 호출 ${number(d.calls)}회 (재시도 ${number(d.retries)}회 포함) · Groq 호출 ${number(d.groqCalls)}회`],
+  done: d => ['SUCCESS', `검증 완료 · 이번 요청의 Gemini 호출 ${number(d.calls)}회 (재시도 ${number(d.retries)}회 포함) · Groq 호출 ${number(d.groqCalls)}회`],
   end: () => ['INFO', '이 검증의 로그 수신이 완료되었습니다.']
 };
 export function makeEvent(type, data = {}) {
@@ -95,3 +100,4 @@ export function createLogStreams() {
     }
   };
 }
+
