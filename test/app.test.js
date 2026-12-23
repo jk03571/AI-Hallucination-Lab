@@ -61,3 +61,38 @@ test('all eight example choices populate the input and update count without an A
   assert.equal(node('#example-dialog').open, false);
 });
 
+
+test('answer panel distinguishes original from correction, copies verified sentences only and tolerates unavailable logs', async () => {
+  const nodes = new Map();
+  const node = key => {
+    if (!nodes.has(key)) nodes.set(key, { value: 'wrong text', textContent: '', disabled: false, style: {}, handlers: {},
+      classList: { add() {}, remove() {}, toggle() {} }, querySelector: node, scrollIntoView() {},
+      addEventListener(type, fn) { this.handlers[type] = fn; } });
+    return nodes.get(key);
+  };
+  const data = { failedCount: 1, counts: { TRUE: 1, FALSE: 1, PARTIALLY_TRUE: 0, UNCERTAIN: 1 },
+    correctedFacts: [{ claimId: 1, text: '확인된 사실' }, { claimId: 2, text: '수정한 문장' }],
+    claims: [{ id: 1, claim: '확인된 사실', status: 'verified', verdict: 'TRUE' },
+      { id: 2, claim: '<img src=x> 잘못된 원문', status: 'verified', verdict: 'FALSE', correction: '수정한 문장' },
+      { id: 3, claim: '근거 없음', status: 'verified', verdict: 'UNCERTAIN' },
+      { id: 4, claim: '미검증 원문', status: 'unverified', failure: 'GROQ_ERROR' }] };
+  let copied, calls = 0;
+  const context = vm.createContext({ document: { querySelector: node, querySelectorAll: () => [] },
+    historyEnabled: () => false, listHistory: async () => [], setTimeout() {}, clearTimeout() {},
+    setupLogs: () => ({ connect: async () => { throw new Error('SSE unavailable'); } }),
+    navigator: { clipboard: { writeText: async text => { copied = text; } } },
+    fetch: async (_, opts) => { calls++; assert.deepEqual(JSON.parse(opts.body), { text: 'wrong text' }); return { ok: true, json: async () => data }; }
+  });
+  vm.runInContext((await readFile(new URL('../app.js', import.meta.url), 'utf8')).replace(/^import .*;\r?\n/gm, ''), context);
+  await vm.runInContext('runVerification()', context);
+  assert.equal(calls, 1);
+  const html = node('#results').innerHTML;
+  assert.match(html, /검증을 반영한 답변/);
+  assert.match(html, /수정 2/);
+  assert.match(html, /답변에서 제외한 항목 2건/);
+  assert.match(html, /입력 원문 · &lt;img/);
+  assert.doesNotMatch(html, /<img src=x>/);
+  assert.match(html, /검증 중 1건을 처리하지 못했습니다/);
+  await node('#copy-answer').handlers.click();
+  assert.equal(copied, '확인된 사실\n수정한 문장');
+});

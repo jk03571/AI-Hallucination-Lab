@@ -34,20 +34,25 @@ async function transaction(mode, action) {
   });
 }
 
+// A monotonic write sequence also orders multiple tabs writing in the same ms.
+// Legacy snapshots have only a timestamp and remain readable.
+const newest = (a, b) => (b.sequence ?? b.savedAt) - (a.sequence ?? a.savedAt);
 export function listHistory() {
   return transaction('readonly', (store, done) => {
-    store.getAll().onsuccess = event => done(event.target.result.sort((a, b) => b.savedAt - a.savedAt).slice(0, HISTORY_LIMIT));
+    store.getAll().onsuccess = event => done(event.target.result.sort(newest).slice(0, HISTORY_LIMIT));
   });
 }
 
 export function saveHistory(original, result) {
   return transaction('readwrite', (store, done) => {
     // The insert and eviction are atomic, including writes from multiple tabs.
-    const entry = { id: crypto.randomUUID(), savedAt: Date.now(), original, result, version: 1 };
-    store.put(entry);
     store.getAll().onsuccess = event => {
-      const entries = event.target.result.sort((a, b) => b.savedAt - a.savedAt || (a.id === entry.id ? -1 : b.id === entry.id ? 1 : a.id.localeCompare(b.id)));
-      for (const old of entries.slice(HISTORY_LIMIT)) store.delete(old.id);
+      const entries = event.target.result.sort(newest);
+      const savedAt = Date.now();
+      const sequence = Math.max(savedAt, (entries[0]?.sequence ?? entries[0]?.savedAt ?? 0) + 1);
+      const entry = { id: crypto.randomUUID(), savedAt, sequence, original, result, version: 1 };
+      store.put(entry);
+      for (const old of entries.slice(HISTORY_LIMIT - 1)) store.delete(old.id);
       done(entry);
     };
   });

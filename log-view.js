@@ -36,6 +36,10 @@ export function setupLogs() {
   return {
     async connect() {
       stream?.close();
+      if (typeof EventSource !== 'function' || !globalThis.crypto?.randomUUID) {
+        status.textContent = '실시간 로그를 사용할 수 없어 검증만 진행합니다.';
+        return undefined;
+      }
       const id = crypto.randomUUID();
       const current = new EventSource(`/api/logs/${id}`);
       stream = current;
@@ -58,12 +62,16 @@ export function setupLogs() {
         if (item.type === 'end') { current.close(); status.textContent = '수신 완료 · 기록 유지 중'; }
       };
       await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => { current.close(); reject(new Error('서버 로그 연결 시간이 초과되었습니다. 다시 시도해주세요.')); }, 10000);
+        const timeout = setTimeout(() => {
+          current.close();
+          status.textContent = '로그 연결이 지연되어 검증만 진행합니다.';
+          reject(new Error('로그 연결 지연'));
+        }, 3000);
         current.onopen = () => { clearTimeout(timeout); status.textContent = '서버 로그 연결됨'; resolve(); };
         current.onerror = () => {
           status.textContent = '서버 로그 연결 끊김 · 재연결 대기 중';
           // After opening, EventSource automatically reconnects using Last-Event-ID.
-          // During initial connection, fail before sending the verification request.
+          // Initial timeout is handled independently from the verification request.
         };
       });
       return id;

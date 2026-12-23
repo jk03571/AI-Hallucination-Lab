@@ -12,7 +12,7 @@ const errorReasons = {
   MISSING_GEMINI_KEY: 'Gemini API 설정 필요', MISSING_TAVILY_KEY: 'Tavily API 설정 필요',
   QUOTA_STATE: '사용량 저장소 오류', INVALID_JSON: '분석 결과 형식 오류'
 };
-const phase = purpose => purpose === 'claim-extraction' ? '주장 추출' : '전체 주장 일괄 판정';
+const phase = purpose => purpose === 'claim-extraction' ? '주장 추출' : '근거 판정';
 // Only fixed templates and numeric operational data cross the SSE boundary.
 // Never accept prompts, URLs, headers, provider payloads or error messages here.
 const templates = {
@@ -26,9 +26,15 @@ const templates = {
   searchShared: d => ['INFO', `주장 ${number(d.claimId)}: 진행 중인 검색 공유`],
   searchFallback: () => ['WARNING', 'Tavily HTTP 400 · 본문 옵션을 조정해 다시 검색합니다.'],
   sources: d => [d.count ? 'SUCCESS' : 'WARNING', `주장 ${number(d.claimId)}: 출처 필터링 후 유효 근거 ${number(d.count)}개`],
-  judgment: () => ['INFO', '검색 근거를 전체 주장과 일괄 비교합니다.'],
+  judgment: () => ['INFO', '외부 근거가 있는 항목을 모아 원문과 비교합니다.'],
   noEvidence: () => ['WARNING', '유효한 외부 근거가 없어 AI 판정을 생략합니다.'],
   providerFallback: d => ['WARNING', `${phase(d.purpose)}: Gemini 사용 불가 · Groq로 자동 전환`],
+  calculation: d => ['SUCCESS', `항목 ${number(d.claimId)}: 전력과 시간으로 전력량을 직접 계산했습니다.`],
+  searchRetry: d => ['WARNING', `항목 ${number(d.claimId)}: 검색 연결 오류 · 한 번 더 시도합니다.`],
+  searchFailed: d => ['WARNING', `항목 ${number(d.claimId)}: 검색 요청 실패 · HTTP ${number(d.status)}`],
+  repairJudgments: d => ['WARNING', `판정 누락·중복 또는 근거 불일치 ${number(d.total)}건만 다시 요청합니다.`],
+  partial: d => ['WARNING', `처리 오류 ${number(d.count)}건은 미검증으로 남기고 나머지 결과를 표시합니다.`],
+  incomplete: d => ['WARNING', `검증 미완료 · 실패 ${number(d.count)}건 · Gemini 호출 ${number(d.calls)}회 · Groq 호출 ${number(d.groqCalls)}회`],
   groqQueued: d => ['INFO', `${phase(d.purpose)}: Groq 전송 대기열 진입`],
   groqCall: d => ['INFO', `${phase(d.purpose)}: Groq 호출 ${number(d.calls)}회 · 일일 ${number(d.dailyUsed)}/${number(d.rpd)}회`],
   groqUpstreamError: d => ['WARNING', `${phase(d.purpose)}: Groq 원격 서버 HTTP ${number(d.status)} 응답${d.kind === 'size' ? ' · 요청 크기 초과' : d.kind === 'schema' ? ' · JSON 스키마 오류' : d.kind === 'model' ? ' · 모델 설정 오류' : ''}`],
@@ -104,4 +110,3 @@ export function createLogStreams() {
     }
   };
 }
-

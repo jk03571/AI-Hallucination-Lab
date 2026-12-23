@@ -37,7 +37,7 @@ test('malformed citations and unknown verdicts cannot create a classification', 
   assert.deepEqual(result.supportingEvidence, []);
 });
 test('direct contradiction supports false, and partial requires both relations', () => {
-  const contradiction = { ...citation, relation: 'contradicting' };
+  const contradiction = { ...citation, quote: '실험은 표준 대기압에서 수행했다.', relation: 'contradicting' };
   assert.equal(normalizeJudgment(item, { verdict: 'FALSE', citations: [contradiction] }).verdict, 'FALSE');
   const partial = normalizeJudgment(item, { verdict: 'PARTIALLY_TRUE', citations: [citation, contradiction] });
   assert.equal(partial.verdict, 'PARTIALLY_TRUE');

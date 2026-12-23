@@ -69,3 +69,22 @@ test('Groq oversized request is reported without repeating the same payload', as
   try { await assert.rejects(mock.run(), { code: 'GROQ_INPUT_TOO_LARGE' }); assert.equal(mock.usage.groqCalls, 1); }
   finally { mock.restore(); }
 });
+
+test('temporary 429 with short Retry-After passes through quota gate; oversized 429 does not burn another try', async () => {
+  let count = 0;
+  const transient = makeRequest(async () => ++count === 1
+    ? new Response('', { status: 429, headers: { 'Retry-After': '3' } })
+    : Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }] }));
+  try { assert.deepEqual(await transient.run(), { ok: true }); assert.equal(count, 2); }
+  finally { transient.restore(); }
+  const oversized = makeRequest(async () => Response.json({ error: { message: 'Request too large for model' } }, { status: 429 }));
+  try { await assert.rejects(oversized.run(), { code: 'GROQ_INPUT_TOO_LARGE' }); assert.equal(oversized.usage.groqCalls, 1); }
+  finally { oversized.restore(); }
+});
+
+test('the Groq cap includes retries and split attempts across one analysis', async () => {
+  const mock = makeRequest(async () => assert.fail('no call after app budget'));
+  mock.usage.groqCalls = 6;
+  try { await assert.rejects(mock.run(), { code: 'GROQ_CALL_LIMIT' }); assert.equal(mock.usage.groqCalls, 6); }
+  finally { mock.restore(); }
+});

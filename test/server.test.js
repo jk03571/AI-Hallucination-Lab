@@ -39,7 +39,9 @@ function mockProviders(claims, { status, noEvidence = false, excludedContent = [
     assert.equal(body.search_depth, 'advanced');
     assert.equal(body.max_results, 5);
     return json({ results: noEvidence ? [] : [
-      { title: '공식 자료', url: `https://example.gov/data?q=${encodeURIComponent(body.query)}`, content: `테스트용 검색 근거: ${body.query}. 자료에서 확인한 내용입니다.`, raw_content: '광고와 메뉴 원문은 사용하지 않는다', score: .9 },
+      { title: '공식 자료', url: `https://example.gov/data?q=${encodeURIComponent(body.query)}`, content: body.query === '제품 A 공식 사양' ? '제품 A의 무게는 120그램이며 용량은 256GB이다.' :
+        body.query.includes('광전 효과') ? '아인슈타인은 1905년에 광전 효과를 설명했다. 광전 효과 연구 자료이다.' :
+        `테스트용 검색 근거: ${body.query}. 자료에서 확인한 내용입니다.`, raw_content: '광고와 메뉴 원문은 사용하지 않는다', score: .9 },
       { title: '제외할 위키', url: 'https://en.wikipedia.org/wiki/Test', content: '최종 근거에 들어가면 안 되는 위키 내용입니다.', score: 1 }
     ] });
   };
@@ -134,7 +136,10 @@ test('original wording survives correction during extraction and omitted Markdow
   assert.equal(result.counts.FALSE, 2);
   assert.equal(result.coverageFallbackCount, 1);
   assert.equal(calls.gemini, 2);
-  assert.equal(calls.tavily, 2);
+  assert.equal(calls.tavily, 1); // Only the historical fact needs a search.
+  assert.equal(result.claims[0].method, 'calculation');
+  assert.match(result.claims[0].correction, /1\.2kWh/);
+  assert.equal(result.claims[1].correction, '1905년');
 });
 test('format-stripped quotes resolve to actual original spans, including a missing clause', async () => {
   const claim = '아인슈타인은 1915년에 광전 효과를 설명했고,';
@@ -144,7 +149,10 @@ test('format-stripped quotes resolve to actual original spans, including a missi
   assert.equal(result.claims[0].claim, '아인슈타인은 **1915년**에 광전 효과를 설명했고,');
   assert.equal(result.claims[1].claim, '노벨 화학상을 받았다.');
   assert.equal(result.coverageFallbackCount, 1);
-  assert.equal(calls.gemini, 2);
+  // The mock labels a 1905 source as supporting 1915 twice. Do not accept it.
+  assert.equal(calls.gemini, 3);
+  assert.equal(result.claims[0].verdict, 'UNCERTAIN');
+  assert.doesNotMatch(result.verifiedAnswer, /1915/);
 });
 test('blocked domains including subdomains are excluded; concurrent search uses one request', async () => {
   for (const url of ['https://abc.blog.naver.com/a', 'https://example.tistory.com/a', 'https://en.wikipedia.org/a', 'https://cafe.daum.net/a']) assert.equal(isBlockedSource(url), true);
@@ -171,4 +179,3 @@ test('HTTP endpoint preserves success/errors and serves no server secrets', asyn
     }
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
-

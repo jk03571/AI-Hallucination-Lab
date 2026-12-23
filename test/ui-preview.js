@@ -37,7 +37,10 @@ globalThis.fetch = async (url, options) => {
       const fact = facts.find(f => f[0] === item.claim);
       const quote = item.evidence[0]?.content || '';
       const citations = fact[3] === 'UNCERTAIN' ? [] : [{ evidenceIndex: 1, quote, relation: fact[3] === 'FALSE' ? 'contradicting' : 'supporting', identityMatched: true, explanation: '화면 테스트를 위한 가상 근거입니다.' }];
-      if (fact[3] === 'PARTIALLY_TRUE') citations.push({ ...citations[0], relation: 'contradicting' });
+      if (fact[3] === 'PARTIALLY_TRUE') {
+        citations[0].quote = '물은 표준 대기압에서 약 100℃에서 끓는다.';
+        citations.push({ ...citations[0], quote: '기압이 낮아지면 끓는점도 낮아진다.', relation: 'contradicting' });
+      }
       return { claimIndex: item.claimIndex, verdict: fact[3], confidence: 80, reason: fact[3] === 'FALSE' ? '테스트 자료에 기재된 저자와 일치하지 않습니다.' : fact[3] === 'PARTIALLY_TRUE' ? '대기압이라는 조건이 누락되어 모든 장소에 적용할 수 없습니다.' : fact[3] === 'UNCERTAIN' ? '발행 연도를 확인할 수 있는 자료가 없습니다.' : '테스트 사양의 수치와 일치합니다.', citations, correction: ['FALSE', 'PARTIALLY_TRUE'].includes(fact[3]) ? fact[4] : '' };
     }) };
   }

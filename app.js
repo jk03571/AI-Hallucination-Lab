@@ -65,13 +65,35 @@ function sourceCard(source) {
 }
 function claimCard(claim, index) {
   const unverified = claim.status === 'unverified';
+  const calculated = claim.method === 'calculation';
   const status = unverified ? { label: '미검증 · UNVERIFIED', tone: 'uncertain', icon: '○' } : verdicts[claim.verdict] || verdicts.UNCERTAIN;
   const direct = (claim.evidence || []).filter(source => source.passages?.length);
   const context = (claim.evidence || []).filter(source => !source.passages?.length);
   const id = claim.id ?? index + 1;
   const kind = ({ EXISTENCE: '존재 여부', ATTRIBUTION: '출처·귀속 정보', CONTENT: '내용·특성', NUMBER: '수치', DATE: '날짜·시점', CAUSAL: '원인과 결과', COMPARISON: '비교', EVENT: '사건', DEFINITION: '정의', QUOTATION: '인용 내용', FACT: '사실 정보' })[claim.kind] || '사실 정보';
-  return `<article id="fact-${Number(id)}" class="claim ${unverified ? 'claim-unverified' : ''}"><div class="claim-main"><div class="claim-top"><p class="claim-text"><span class="claim-number">항목 ${safe(id)} · ${kind}</span>${safe(claim.claim)}</p><span class="verdict ${status.tone}">${status.icon} ${status.label}</span></div><div class="claim-verdict-line"><span>${unverified ? '검색·판정 미수행' : claim.verdict === 'UNCERTAIN' ? '사실 또는 거짓으로 확정할 근거 부족' : `직접 인용이 있는 자료 ${direct.length}건`}</span></div><p class="claim-reason"><b>${unverified ? '상태' : '판정 이유'}</b> ${safe(claim.reason)}</p>${!unverified && claim.correction ? `<div class="correction"><b>근거에 따른 수정</b><span>${safe(claim.correction)}</span></div>` : ''}<details class="item-detail"><summary>원문${!unverified && claim.verdict !== 'UNCERTAIN' ? ' · 모델 평가' : ''}</summary><p>${safe(claim.sourceQuote || claim.claim)}</p>${!unverified && claim.verdict !== 'UNCERTAIN' ? `<small>모델 평가 점수: ${safe(claim.confidence)} / 100. 통계적으로 보정된 신뢰 확률이 아닙니다.</small>` : ''}</details></div><div class="claim-sources"><p class="sources-label">근거와 출처</p>${direct.map(sourceCard).join('')}${context.length ? `<details class="reference-sources" ${!direct.length ? 'open' : ''}><summary>참고 검색 자료 ${context.length}건${!direct.length ? ' · 직접 확인에 부족함' : ''}</summary>${context.map(sourceCard).join('')}</details>` : ''}${!direct.length && !context.length ? `<p class="results-note">${unverified ? '이번 검증에서는 검색하지 않았습니다.' : '관련 근거를 확보하지 못했습니다. 자료가 없다는 이유만으로 거짓은 아닙니다.'}</p>` : ''}</div></article>`;
+  return `<article id="fact-${Number(id)}" class="claim ${unverified ? 'claim-unverified' : ''}"><div class="claim-main"><div class="claim-top"><p class="claim-text"><span class="claim-number">항목 ${safe(id)} · ${kind}</span>${safe(claim.sourceQuote || claim.claim)}</p><span class="verdict ${status.tone}">${status.icon} ${status.label}</span></div><div class="claim-verdict-line"><span>${calculated ? '전력량 공식으로 직접 계산' : unverified ? claim.failure ? '처리 실패 · 미검증' : '검색·판정 미수행' : claim.verdict === 'UNCERTAIN' ? '사실 또는 거짓으로 확정할 근거 부족' : `직접 인용이 있는 자료 ${direct.length}건`}</span></div><p class="claim-reason"><b>${unverified ? '상태' : '판정 이유'}</b> ${safe(claim.reason)}</p>${!unverified && claim.correction ? `<div class="correction"><b>근거에 따른 수정</b><span>${safe(claim.correction)}</span></div>` : ''}<details class="item-detail"><summary>원문${!calculated && !unverified && claim.verdict !== 'UNCERTAIN' ? ' · 모델 평가' : ''}</summary><p>${safe(claim.sourceQuote || claim.claim)}</p>${!calculated && !unverified && claim.verdict !== 'UNCERTAIN' ? `<small>모델 평가 점수: ${safe(claim.confidence)} / 100. 통계적으로 보정된 신뢰 확률이 아닙니다.</small>` : ''}</details></div><div class="claim-sources"><p class="sources-label">${calculated ? '계산 근거' : '근거와 출처'}</p>${calculated ? `<p class="equation">${safe(claim.equation)}</p><small>전력이 일정할 때 전력량 = 전력 × 시간입니다. 외부 검색 없이 계산했습니다.</small>` : ''}${direct.map(sourceCard).join('')}${context.length ? `<details class="reference-sources" ${!direct.length ? 'open' : ''}><summary>참고 검색 자료 ${context.length}건${!direct.length ? ' · 직접 확인에 부족함' : ''}</summary>${context.map(sourceCard).join('')}</details>` : ''}${!calculated && !direct.length && !context.length ? `<p class="results-note">${unverified ? '이번 검증에서는 검색하지 않았습니다.' : '관련 근거를 확보하지 못했습니다. 자료가 없다는 이유만으로 거짓은 아닙니다.'}</p>` : ''}</div></article>`;
 }
+function answerPanel(facts, claims) {
+  const unavailable = claims.filter(item => item.status === 'unverified' || item.verdict === 'UNCERTAIN' ||
+    (['FALSE', 'PARTIALLY_TRUE'].includes(item.verdict) && !item.correction));
+  return `<section class="answer-panel" aria-labelledby="checked-title">
+    <div class="answer-head"><h3 class="answer-title" id="checked-title">검증을 반영한 답변</h3>
+      ${facts.length ? '<button class="text-button" type="button" id="copy-answer">답변 복사</button>' : ''}</div>
+    <p class="results-note">확인된 원문과 근거에 따라 고친 문장만 모았습니다. 항목 번호를 누르면 근거를 볼 수 있습니다.</p>
+    ${facts.length ? `<ol class="checked-answer">${facts.map(fact => {
+      const id = Number(fact.claimId);
+      const item = claims.find(c => c.id === id);
+      const corrected = item ? item.verdict !== 'TRUE' : fact.corrected;
+      return `<li><a class="answer-tag ${corrected ? 'edited' : ''}" href="#fact-${id}">${corrected ? '수정' : '확인'} ${id}</a><div>
+        <p class="answer-sentence">${safe(fact.text)}</p>
+        ${corrected && item ? `<p class="answer-before">입력 원문 · ${safe(item.sourceQuote || item.claim)}</p>` : ''}
+        </div></li>`;
+    }).join('')}</ol>` : '<p class="results-note">지금은 답변에 넣을 수 있는 확인된 문장이 없습니다.</p>'}
+    ${unavailable.length ? `<details class="answer-omitted"><summary>답변에서 제외한 항목 ${unavailable.length}건</summary>
+      ${unavailable.map(item => `<p><a href="#fact-${Number(item.id)}">${item.status === 'unverified' ? '미검증' : item.verdict === 'UNCERTAIN' ? '확인 불가' : '수정 근거 부족'} ${Number(item.id)}</a> · ${safe(item.claim)}</p>`).join('')}</details>` : ''}
+    </section>`;
+}
+
 function render(data, original, savedAt = null) {
   const counts = data.counts || { TRUE: 0, FALSE: 0, PARTIALLY_TRUE: 0, UNCERTAIN: 0 };
   const claims = data.claims || [];
@@ -88,13 +110,22 @@ function render(data, original, savedAt = null) {
   const corrected = data.correctedFacts || claims.filter(item => item.verdict === 'TRUE' || item.correction && ['FALSE', 'PARTIALLY_TRUE'].includes(item.verdict)).map(item => ({ claimId: item.id, text: item.correction || item.claim }));
   results.innerHTML = `<div class="result-header"><div><span class="section-kicker">02 — FINDINGS</span><h2>${savedAt ? '저장된 검증 내역' : '검증 결과'}</h2></div><span class="result-meta">${safe(data.answerType || 'AI 답변 분석')} · ${safe(data.analysisDate || '')}</span></div>
     ${savedAt ? `<div class="saved-banner">${safe(new Date(savedAt).toLocaleString('ko-KR'))} 저장한 결과입니다. 다시 검색하지 않았으며 현재 정보와 다를 수 있습니다.</div>` : ''}
+    ${data.failedCount ? `<p class="partial-alert" role="status">검증 중 ${Number(data.failedCount)}건을 처리하지 못했습니다. 해당 항목은 미검증으로 표시하고 답변과 오류 비율에서 제외했습니다.</p>` : ''}
     <section class="summary-grid">${[[total, '발견한 사실 정보', ''], [verified, '검사 수행', ''], [unverified, '미검증', ''], [counts.TRUE, '사실로 확인', 'good'], [counts.PARTIALLY_TRUE, '일부 수정', 'warn'], [counts.FALSE, '오류 확인', 'bad'], [counts.UNCERTAIN, '확인 불가', '']].map(([n, name, tone]) => `<div class="summary-cell ${tone}"><span class="summary-num">${n}</span><span class="summary-name">${name}</span></div>`).join('')}</section>
     <section class="hallucination-summary"><div><span class="summary-name">할루시네이션 비율</span><strong>${denominator ? `${data.hallucinationRate || 0}%` : '계산 불가'}</strong><small>판정 가능한 ${denominator}건 중 오류 ${counts.FALSE}건</small></div><div><span class="summary-name">검사 수행 범위</span><strong class="coverage-value">${coverage}%</strong><small>발견 ${total}건 중 ${verified}건 검사 · 사실일 확률이 아님</small></div><div class="distribution">${[['TRUE', 'good'], ['PARTIALLY_TRUE', 'warn'], ['FALSE', 'bad'], ['UNCERTAIN', 'uncertain']].map(([key, tone]) => `<span style="width:${distributionTotal ? counts[key] / distributionTotal * 100 : 0}%" class="bar-${tone}"></span>`).join('')}</div><p class="rate-explanation">FALSE ÷ (TRUE + FALSE + PARTIALLY_TRUE). 확인 불가 ${counts.UNCERTAIN}건과 미검증 ${unverified}건은 계산에서 제외했습니다.</p></section>
+    ${answerPanel(corrected, claims)}
     <section class="finding-summary"><h3>검증 요약</h3><p>${total ? `사실로 확인 ${counts.TRUE}건 · 오류 확인 ${counts.FALSE}건 · 일부 수정 ${counts.PARTIALLY_TRUE}건 · 확인 불가 ${counts.UNCERTAIN}건 · 미검증 ${unverified}건` : '웹 근거로 진위를 확인할 사실 정보를 찾지 못했습니다. 의견·추천·질문 자체는 참이나 거짓으로 판정하지 않습니다.'}</p>${issues.length ? `<ul>${issues.map(item => `<li><a href="#fact-${Number(item.id)}">${safe(item.claim)}</a><span>${safe(item.reason)}</span></li>`).join('')}</ul>` : ''}</section>
     ${capNotice}${data.extractionWarnings ? '<p class="results-note">원문과 일치하지 않는 AI 추출문을 버리고 원문을 다시 대조했습니다.</p>' : ''}${data.coverageFallbackCount ? `<p class="results-note">AI가 분류하지 않은 원문 구간 ${Number(data.coverageFallbackCount)}개를 추가 검사 후보로 포함했습니다. 아직 사실로 확인된 내용은 아닙니다.</p>` : ''}
     <div class="claims-title"><h3>항목별 사실 확인과 근거</h3><span class="result-meta">${safe(data.searchProvider || 'Tavily')} · ${safe(data.model || '')}</span></div><div class="claim-list">${[...groups].map(([name, items]) => `<section class="subject-group"><h3>${safe(name)}</h3>${items.map(claimCard).join('')}</section>`).join('')}</div>
     ${data.excludedContent?.length ? `<details class="excluded-panel"><summary>진위 판정 대상에서 제외한 표현 ${data.excludedContent.length}건</summary><ul>${data.excludedContent.map(item => `<li>${safe(item.text)}<span>${safe(item.reason)}</span></li>`).join('')}</ul></details>` : ''}
-    <section class="answer-panel"><h3 class="answer-title"><span>✳</span> 근거로 확인·수정한 내용</h3><p class="results-note">확인 불가·미검증 내용은 아래 사실 정리에 포함하지 않았습니다. 원문 전체가 검증됐다는 의미는 아닙니다.</p>${corrected.length ? `<ul class="corrected-facts">${corrected.map(item => `<li>${safe(item.text)} <a href="#fact-${Number(item.claimId)}">[항목 ${safe(item.claimId)}]</a></li>`).join('')}</ul>` : '<p>현재 근거로 확인하거나 수정할 수 있는 사실이 없습니다.</p>'}</section><details class="original-panel"><summary>입력한 AI 답변 보기</summary><p class="original-text">${safe(original)}</p></details><p class="results-note">이 결과는 검색된 근거를 기반으로 한 검증 보조 결과이며, 중요한 정보는 원문 출처를 직접 확인하세요.</p>`;
+    <details class="original-panel"><summary>입력한 AI 답변 보기</summary><p class="original-text">${safe(original)}</p></details><p class="results-note">이 결과는 검색된 근거를 기반으로 한 검증 보조 결과이며, 중요한 정보는 원문 출처를 직접 확인하세요.</p>`;
+  const copy = results.querySelector('#copy-answer');
+  copy?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(corrected.map(item => item.text).join('\n'));
+      copy.textContent = '복사 완료';
+    } catch { copy.textContent = '문장을 길게 눌러 복사하세요'; }
+  });
   results.classList.remove('hidden');
 }
 
@@ -116,11 +147,12 @@ async function runVerification() {
   verifyButton.disabled = true; exampleButton.disabled = true; verifyLabel.textContent = '검증 중...'; progress.classList.remove('hidden');
   setProgress(-1, '답변의 사실 정보를 검색 근거와 비교하고 있습니다. 요청량에 따라 잠시 걸릴 수 있습니다.');
   try {
-    const logId = await logs.connect();
+    // Optional event-stream errors must not prevent the actual verification.
+    const logId = await logs.connect().catch(() => undefined);
     const response = await fetch('/api/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, logId }) });
-    const data = await response.json();
+    const data = await response.json().catch(() => { throw new Error('검증 서버의 응답이 중단됐습니다. 잠시 후 다시 시도해주세요.'); });
     if (!response.ok) throw new Error(data.error || '검증 요청에 실패했습니다.');
-    setProgress(5, '검증 완료 ✓');
+    setProgress(5, data.failedCount ? '일부 항목 검증 미완료' : '검증 완료 ✓');
     document.querySelectorAll('.step').forEach(item => { item.classList.remove('active'); item.classList.add('done'); });
     render(data, text); results.scrollIntoView({ behavior: 'smooth', block: 'start' });
     if (historyEnabled()) {
@@ -174,4 +206,3 @@ document.querySelector('#history-list').addEventListener('click', async event =>
   else { render(entry.result, entry.original, entry.savedAt); results.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 });
 refreshHistory();
-

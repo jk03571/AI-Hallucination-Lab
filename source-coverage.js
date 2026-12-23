@@ -21,6 +21,11 @@ export function originalCoverage(answer) {
     if (!needle || !/[\p{L}\p{N}]/u.test(needle)) return null;
     let first = null;
     for (let index = source.plain.indexOf(needle); index !== -1; index = source.plain.indexOf(needle, index + needle.length)) {
+      // Reject a substring of another number, even across an emphasis marker.
+      const before = source.plain.slice(Math.max(0, index - 2), index);
+      const after = source.plain.slice(index + needle.length, index + needle.length + 2);
+      if ((/^\d/.test(needle) && /(?:\d[.,]?|[+−-])$/.test(before)) ||
+          (/\d$/.test(needle) && /^[.,]?\d/.test(after))) continue;
       const start = source.offsets[index];
       const end = source.offsets[index + needle.length - 1] + 1;
       covered.fill(1, start, end);
