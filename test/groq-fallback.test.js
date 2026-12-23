@@ -72,3 +72,32 @@ test('Groq 429 respects cooldown and never returns provider payload', async () =
   assert.equal(usage.groqCalls, 1);
   assert.equal(delay, 90000);
 });
+
+test('oversized Groq judgment splits without dropping claims or repeating searches', async () => {
+  const facts = ['금성은 행성이다.', '목성은 행성이다.'];
+  let searches = 0, judgments = 0;
+  globalThis.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (url.includes('tavily')) {
+      searches++;
+      return Response.json({ results: [{ title: 'Official source', url: 'https://example.gov/facts', content: facts.join(' ') + ' 공식 천문학 자료로 확인한 설명입니다.', score: 0.95 }] });
+    }
+    assert.ok(url.includes('groq'));
+    if (body.response_format.json_schema.schema.properties.claims) {
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ answerType: '사실', claims: facts.map(claim => ({ claim, sourceQuote: claim, subject: claim, kind: 'FACT', verificationValue: 'BOTH', factKey: claim, searchQuery: claim, requiresIdentity: false })), excludedContent: [] }) } }] });
+    }
+    judgments++;
+    const prompt = body.messages.find(m => m.role === 'user').content;
+    assert.ok(prompt.includes(facts.join('\n')));
+    const items = JSON.parse(prompt.substring(prompt.lastIndexOf('</originalAnswer>') + '</originalAnswer>'.length).trim());
+    if (items.length === 2) return new Response('', { status: 413 });
+    assert.equal(items.length, 1);
+    const result = { judgments: [{ claimIndex: 1, verdict: 'TRUE', confidence: 95, reason: '일치', citations: [{ evidenceIndex: 1, quote: items[0].claim, relation: 'supporting', identityMatched: true, explanation: '일치' }], correction: '' }] };
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(result) } }] });
+  };
+  const result = await analyze(facts.join('\n'));
+  assert.equal(result.counts.TRUE, 2);
+  assert.equal(result.apiUsage.groqCalls, 4);
+  assert.equal(judgments, 3);
+  assert.equal(searches, 2);
+});

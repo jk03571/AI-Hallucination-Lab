@@ -13,13 +13,45 @@ export function toGroqSchema(schema) {
   return result;
 }
 
+// Keep provider diagnostics bounded to fixed labels, never echo the response body.
+function rejectionKind(status, error) {
+  const code = String(error?.code || '');
+  const message = String(error?.message || '');
+  if (status === 413 || ['context_length_exceeded', 'request_too_large'].includes(code) ||
+      /maximum context length|request too large|input.{0,30}too (?:large|long)/i.test(message)) return 'size';
+  if (['model_not_found', 'model_decommissioned'].includes(code) || status === 404) return 'model';
+  if (['json_validate_failed', 'tool_use_failed', 'invalid_json_schema'].includes(code)) return 'schema';
+  return 'format';
+}
+
+function matchesSchema(value, schema) {
+  if (schema.enum && !schema.enum.includes(value)) return false;
+  switch (schema.type) {
+    case 'object':
+      return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+        (schema.required || []).every(key => Object.hasOwn(value, key)) &&
+        Object.entries(value).every(([key, child]) =>
+          Object.hasOwn(schema.properties || {}, key) && matchesSchema(child, schema.properties[key]));
+    case 'array': return Array.isArray(value) && value.every(child => matchesSchema(child, schema.items));
+    case 'integer': return Number.isInteger(value);
+    case 'number': return typeof value === 'number' && Number.isFinite(value);
+    case 'string': return typeof value === 'string';
+    case 'boolean': return typeof value === 'boolean';
+    default: return false;
+  }
+}
+
 const failure = (message, status, code, retryAfterMs) => Object.assign(new Error(message), { status, code, retryAfterMs });
 
 export async function requestGroq({ prompt, schema, purpose, model, key, gate, usage, parseJson }) {
   if (!key) throw failure('Groq API 키를 설정해주세요.', 503, 'GROQ_AUTH');
   const transient = new Set([500, 502, 503, 504]);
-  const maxAttempts = 2; // Retry only temporary provider server errors, not bad requests or 429.
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  const jsonSchema = toGroqSchema(schema);
+  const strictModels = new Set(['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'meta-models/muse-spark-open']);
+  let jsonMode = !strictModels.has(model);
+  let transientRetried = false;
+  // One format downgrade and one transient retry at most.
+  for (let attempt = 1; attempt <= 3; attempt++) {
     emitLog('groqQueued', { purpose });
     const quota = await gate.acquire(purpose);
     usage.groqCalls++;
@@ -31,10 +63,15 @@ export async function requestGroq({ prompt, schema, purpose, model, key, gate, u
         method: 'POST', signal: AbortSignal.timeout(60_000),
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
         body: JSON.stringify({
-          model, messages: [{ role: 'user', content: prompt }],
-          reasoning_effort: 'low',
-          max_completion_tokens: 8192,
-          response_format: { type: 'json_schema', json_schema: { name: 'verification', strict: true, schema: toGroqSchema(schema) } }
+          model,
+          messages: jsonMode ? [
+            { role: 'system', content: 'Return only a JSON object matching this schema exactly: ' + JSON.stringify(jsonSchema) },
+            { role: 'user', content: prompt }
+          ] : [{ role: 'user', content: prompt }],
+          ...(!jsonMode && model.startsWith('openai/gpt-oss-') ? { reasoning_effort: 'low' } : {}),
+          ...(!jsonMode ? { max_completion_tokens: 8192 } : {}),
+          response_format: jsonMode ? { type: 'json_object' } :
+            { type: 'json_schema', json_schema: { name: 'verification', strict: true, schema: jsonSchema } }
         })
       });
     } catch {
@@ -42,22 +79,31 @@ export async function requestGroq({ prompt, schema, purpose, model, key, gate, u
       throw failure('Groq API에 연결하지 못했습니다.', 502, 'GROQ_NETWORK');
     }
     if (!response.ok) {
-      // Provider bodies can echo prompts or secrets. Log status and phase only.
-      await response.arrayBuffer().catch(() => {});
-      console.warn(`[groq] upstream HTTP ${response.status} purpose=${purpose} attempt=${attempt}`);
-      emitLog('groqUpstreamError', { purpose, status: response.status });
+      const payload = await response.json().catch(() => null);
+      const kind = rejectionKind(response.status, payload?.error);
+      console.warn(`[groq] upstream HTTP ${response.status} purpose=${purpose} attempt=${attempt} category=${kind}`);
+      emitLog('groqUpstreamError', { purpose, status: response.status, kind });
       if (response.status === 429) {
         const delay = Math.max(retryAfterMs(response), 60_100);
         await gate.cooldown(delay);
         throw failure('Groq API 요청 한도에 도달했습니다. 잠시 후 다시 시도해주세요.', 429, 'GROQ_RATE_LIMIT', delay);
       }
       if ([401, 403].includes(response.status)) throw failure('Groq API 키 또는 접근 권한을 확인해주세요.', 502, 'GROQ_AUTH');
-      if ([400, 413, 422].includes(response.status)) {
-        throw failure('Groq가 분석 요청 형식을 거부했습니다. 모델 설정 또는 출력 스키마를 점검해야 합니다.', 502, 'GROQ_BAD_REQUEST');
+      if (kind === 'model') throw failure(`Groq 모델 이름 또는 사용 권한을 확인해주세요. (원격 HTTP ${response.status})`, 502, 'GROQ_BAD_REQUEST');
+      if (kind === 'size') throw failure(`Groq 분석 요청의 크기 한도를 초과했습니다. (원격 HTTP ${response.status})`, 502, 'GROQ_INPUT_TOO_LARGE');
+      if ([400, 422].includes(response.status)) {
+        if (!jsonMode && attempt < 3) {
+          jsonMode = true;
+          emitLog('groqFormatFallback', { purpose });
+          continue;
+        }
+        if (kind === 'schema') throw failure('Groq가 판정 결과를 JSON 형식으로 생성하지 못했습니다.', 502, 'GROQ_INVALID_RESPONSE');
+        throw failure(`Groq가 JSON 분석 요청을 거부했습니다. 모델 설정을 확인해주세요. (원격 HTTP ${response.status})`, 502, 'GROQ_BAD_REQUEST');
       }
-      if (transient.has(response.status) && attempt < maxAttempts) {
-        emitLog('groqRetry', { purpose, attempt });
-        await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+      if (transient.has(response.status) && !transientRetried && attempt < 3) {
+        transientRetried = true;
+        emitLog('groqRetry', { purpose, attempt: 1 });
+        await new Promise(resolve => setTimeout(resolve, 1000));
         continue;
       }
       throw failure('Groq 분석 요청에 실패했습니다. 잠시 후 다시 시도해주세요.', 502, 'GROQ_ERROR');
@@ -69,7 +115,12 @@ export async function requestGroq({ prompt, schema, purpose, model, key, gate, u
       console.warn(`[groq] incomplete output purpose=${purpose} finish_reason=${String(choice?.finish_reason || 'missing')}`);
       throw failure('Groq 분석 결과가 잘렸거나 응답 형식이 올바르지 않습니다.', 502, 'GROQ_INVALID_RESPONSE');
     }
-    const result = parseJson(output);
+    let result;
+    try { result = parseJson(output); }
+    catch { throw failure('Groq 분석 결과가 올바른 JSON이 아닙니다.', 502, 'GROQ_INVALID_RESPONSE'); }
+    if (jsonMode && !matchesSchema(result, jsonSchema)) {
+      throw failure('Groq 결과의 필수 항목이나 자료형이 올바르지 않습니다.', 502, 'GROQ_INVALID_RESPONSE');
+    }
     emitLog('groqSuccess', { purpose });
     return result;
   }

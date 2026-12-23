@@ -258,7 +258,7 @@ async function searchTavily(query, label = 'claim', claimId = 0) {
   try { return await run; } finally { if (tavilyInFlight.get(key) === run) tavilyInFlight.delete(key); }
 }
 
-async function judgeClaims(claims, answer) {
+async function judgeClaims(claims, answer, offset = 0) {
   const evidenceText = JSON.stringify(claims.map((item, index) => ({ claimIndex: index + 1,
     claim: item.claim, sourceQuote: item.sourceQuote, subject: item.subject, kind: item.kind, requiresIdentity: item.requiresIdentity, coverageFallback: item.coverageFallback === true,
     evidence: item.evidence.map((source, i) => ({ evidenceIndex: i + 1, title: source.title, url: source.url, content: source.content, score: source.score, publishedDate: source.publishedDate })) })));
@@ -290,7 +290,24 @@ ${answer}
 </originalAnswer>
 
 ${evidenceText}`;
-  return aiJson(prompt, schema, 'claim-judgment');
+  try {
+    const result = await aiJson(prompt, schema, 'claim-judgment');
+    const judgments = result?.judgments;
+    if (!Array.isArray(judgments) || judgments.length !== claims.length ||
+        new Set(judgments.map(item => item?.claimIndex)).size !== claims.length ||
+        judgments.some(item => !Number.isInteger(item?.claimIndex) || item.claimIndex < 1 || item.claimIndex > claims.length)) {
+      throw appError('AI가 일부 항목의 판정을 올바르게 반환하지 않았습니다.', 502, 'INVALID_JUDGMENT');
+    }
+    return { judgments: judgments.map(item => ({ ...item, claimIndex: item.claimIndex + offset })) };
+  } catch (error) {
+    // Reuse already fetched evidence and full original context. Never drop a claim.
+    if (claims.length < 2 || !['GROQ_INPUT_TOO_LARGE', 'GROQ_INVALID_RESPONSE'].includes(error.code)) throw error;
+    emitLog('groqSplit', { total: claims.length });
+    const middle = Math.ceil(claims.length / 2);
+    const left = await judgeClaims(claims.slice(0, middle), answer, offset);
+    const right = await judgeClaims(claims.slice(middle), answer, offset + middle);
+    return { judgments: [...left.judgments, ...right.judgments] };
+  }
 }
 
 async function analyzeInternal(answer) {
