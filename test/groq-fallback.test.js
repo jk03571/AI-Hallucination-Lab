@@ -46,7 +46,7 @@ test('Gemini 429 switches to Groq, preserves evidence and caches results; next r
     assert.equal(body.response_format.json_schema.strict, true);
     counts.groq++;
     const extract = body.response_format.json_schema.schema.properties.claims;
-    const result = extract ? { answerType: '사실', claims: [{ claim, sourceQuote: claim, subject: '대한민국', kind: 'FACT', verificationValue: 'BOTH', factKey: claim, searchQuery: claim, requiresIdentity: false }], excludedContent: [] } : { judgments: [{ claimIndex: 1, verdict: 'TRUE', confidence: 90, reason: '자료 일치', citations: [{ evidenceIndex: 1, quote: claim, relation: 'supporting', identityMatched: true, explanation: '직접 일치' }], correction: '' }] };
+    const result = extract ? { answerType: '사실', claims: [{ claim, sourceQuote: claim, subject: '대한민국', kind: 'FACT', verificationValue: 'BOTH', factKey: claim, searchQuery: claim, requiresIdentity: false }], excludedContent: ['추가 설명.', '다른 설명.'].map(text => ({ text, reason: '인사 문구' })) } : { judgments: [{ claimIndex: 1, verdict: 'TRUE', confidence: 90, reason: '자료 일치', citations: [{ evidenceIndex: 1, quote: claim, relation: 'supporting', identityMatched: true, explanation: '직접 일치' }], correction: '' }] };
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(result) } }] });
   };
   const result = await analyze(claim);

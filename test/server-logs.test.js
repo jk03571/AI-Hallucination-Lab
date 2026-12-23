@@ -24,7 +24,7 @@ test('HTTP: batched claims, simultaneous dedup, cache, empty/no evidence, saniti
         }
         const prompt = body.contents[0].parts[0].text;
         await new Promise(r=>setTimeout(r, 30));
-        const answer = prompt.includes('<answer>') ? {claims:prompt.includes('empty-input') ? [] : ['A','B'].map(letter=>{const input=prompt.split('<answer>')[1].split('</answer>')[0].trim();return {claim:'fact '+letter,factKey:'fact '+letter,verificationValue:'CONCLUSION',sourceQuote:input,searchQuery:input,subject:'facts',kind:'FACT'}})} : {judgments:[1,2].map(claimIndex=>({claimIndex,verdict:'TRUE',confidence:90,reason:'Source confirms',citations:[{evidenceIndex:1,quote:'The official source confirms fact A and fact B.',relation:'supporting',identityMatched:true}],correction:''}))};
+        const answer = prompt.includes('<answer>') ? {claims:prompt.includes('empty-input') ? [] : ['A','B'].map(letter=>{const input=prompt.split('<answer>')[1].split('</answer>')[0].trim();return {claim:'fact '+letter,factKey:'fact '+letter,verificationValue:'CONCLUSION',sourceQuote:input.split(' / ')[letter==='A'?0:1],searchQuery:input,subject:'facts',kind:'FACT'}}),excludedContent:prompt.includes('empty-input')?[{text:'empty-input',reason:'not a fact'}]:[]} : {judgments:[1,2].map(claimIndex=>({claimIndex,verdict:'TRUE',confidence:90,reason:'Source confirms',citations:[{evidenceIndex:1,quote:'The official source confirms fact A and fact B.',relation:'supporting',identityMatched:true}],correction:''}))};
         return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(answer)}]}}]});
       };
       const { server } = await import(${JSON.stringify(serverUrl)}); server.listen(0, () => console.log('localhost:' + server.address().port));
@@ -67,12 +67,12 @@ test('HTTP: batched claims, simultaneous dedup, cache, empty/no evidence, saniti
       return { id, controller, events, complete };
     };
     const firstLogs = await openLogs(), sharedLogs = await openLogs(), isolatedLogs = await openLogs();
-    const running = verify('fact-input', firstLogs.id);
+    const running = verify('fact-input A. / fact-input B.', firstLogs.id);
     // Actual server events arrive while the verification HTTP response is pending.
     const deadline = Date.now() + 5000;
     while (!firstLogs.events.some(event => event.type === 'extraction') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
     assert.ok(firstLogs.events.some(event => event.type === 'extraction'));
-    const concurrent = await Promise.all([running, verify('fact-input', sharedLogs.id)]);
+    const concurrent = await Promise.all([running, verify('fact-input A. / fact-input B.', sharedLogs.id)]);
     const [firstEvents, sharedEvents] = await Promise.all([firstLogs.complete, sharedLogs.complete]);
     assert.equal(firstEvents.filter(e => e.type === 'call').length, 2);
     assert.ok(firstEvents.some(e => e.type === 'sources'));
@@ -84,7 +84,7 @@ test('HTTP: batched claims, simultaneous dedup, cache, empty/no evidence, saniti
     assert.ok(!JSON.stringify(firstEvents).includes('TEST_KEY_SECRET'));
     assert.ok(!JSON.stringify(firstEvents).includes('fact-input'));
     const errorLogs = await openLogs();
-    await verify('error-input', errorLogs.id);
+    await verify('error-input A. / error-input B.', errorLogs.id);
     const errors = await errorLogs.complete;
     assert.ok(errors.some(e => e.level === 'ERROR'));
     assert.ok(!JSON.stringify(errors).includes('TEST_KEY_SECRET'));
@@ -94,11 +94,11 @@ test('HTTP: batched claims, simultaneous dedup, cache, empty/no evidence, saniti
       assert.equal(data.claims.length, 2); assert.equal(data.claims[0].evidence.length, 1);
       assert.equal(data.claims[0].evidence[0].url, 'https://example.gov/fact');
     }
-    assert.equal((await verify('fact-input')).data.apiUsage.geminiCalls, 0);
+    assert.equal((await verify('fact-input A. / fact-input B.')).data.apiUsage.geminiCalls, 0);
     assert.equal((await verify('empty-input')).data.apiUsage.geminiCalls, 1);
-    const noEvidence = (await verify('no-evidence')).data;
+    const noEvidence = (await verify('no-evidence A. / no-evidence B.')).data;
     assert.equal(noEvidence.apiUsage.geminiCalls, 1); assert.equal(noEvidence.counts.UNCERTAIN, 2);
-    const failed = await verify('error-input'); assert.equal(failed.status, 401); assert.equal(failed.data.apiUsage.geminiCalls, 1);
+    const failed = await verify('error-input A. / error-input B.'); assert.equal(failed.status, 401); assert.equal(failed.data.apiUsage.geminiCalls, 1);
     for (const path of ['/.env', '/.runtime/gemini-usage.json', '/gemini-client.js']) assert.equal((await fetch(base + path)).status, 404);
     assert.ok(!JSON.stringify(failed).includes('TEST_KEY_SECRET')); assert.ok(!logs.includes('TEST_KEY_SECRET'));
   } finally {
@@ -106,3 +106,4 @@ test('HTTP: batched claims, simultaneous dedup, cache, empty/no evidence, saniti
     await rm(dir, { recursive: true, force: true });
   }
 });
+

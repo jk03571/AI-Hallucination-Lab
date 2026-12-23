@@ -20,7 +20,7 @@ const gemini = value => json({ candidates: [{ content: { parts: [{ text: JSON.st
 function fixture(claim, query = claim, subject = '일반 정보') {
   return { claim, factKey: claim, verificationValue: 'MISLEADING_IF_WRONG', sourceQuote: claim, subject, kind: 'FACT', searchQuery: query, requiresIdentity: false };
 }
-function mockProviders(claims, { status, noEvidence = false } = {}) {
+function mockProviders(claims, { status, noEvidence = false, excludedContent = [], judge } = {}) {
   const calls = { gemini: 0, tavily: 0, requests: [] };
   globalThis.fetch = async (url, options) => {
     const body = JSON.parse(options.body);
@@ -28,10 +28,10 @@ function mockProviders(claims, { status, noEvidence = false } = {}) {
     if (String(url).includes('generativelanguage')) {
       calls.gemini++;
       if (status) return new Response(JSON.stringify({ error: { message: 'This model is currently experiencing high demand.' } }), { status, headers: { 'Retry-After': '0' } });
-      if (body.generationConfig.responseSchema.properties.claims) return gemini({ answerType: '일반 사실 설명', claims, excludedContent: [] });
+      if (body.generationConfig.responseSchema.properties.claims) return gemini({ answerType: '일반 사실 설명', claims, excludedContent });
       const prompt = body.contents[0].parts[0].text;
       const input = JSON.parse(prompt.slice(prompt.indexOf('[{"claimIndex"')));
-      return gemini({ judgments: input.map(item => ({ claimIndex: item.claimIndex, verdict: noEvidence ? 'FALSE' : 'TRUE', confidence: 80, reason: '검색 자료와 일치합니다.', correction: '', citations: item.evidence.length ? [{ evidenceIndex: 1, quote: item.evidence[0].content, relation: 'supporting', identityMatched: true, explanation: '제공된 자료의 일치 여부를 테스트합니다.' }] : [] })) });
+      return gemini({ judgments: input.map(item => judge ? judge(item, prompt) : ({ claimIndex: item.claimIndex, verdict: noEvidence ? 'FALSE' : 'TRUE', confidence: 80, reason: '검색 자료와 일치합니다.', correction: '', citations: item.evidence.length ? [{ evidenceIndex: 1, quote: item.evidence[0].content, relation: 'supporting', identityMatched: true, explanation: '제공된 자료의 일치 여부를 테스트합니다.' }] : [] })) });
     }
     assert.equal(String(url), 'https://api.tavily.com/search');
     calls.tavily++;
@@ -48,7 +48,7 @@ function mockProviders(claims, { status, noEvidence = false } = {}) {
 
 test('normal verification uses two Gemini calls, shared searches and duplicate request coalescing', async () => {
   const claims = [fixture('제품 A의 무게는 120그램이다.', '제품 A 공식 사양', '제품 A'), fixture('제품 A의 용량은 256GB이다.', '제품 A 공식 사양', '제품 A')];
-  const calls = mockProviders(claims);
+  const calls = mockProviders(claims, { excludedContent: [{ text: '추천합니다.', reason: '추천' }] });
   const answer = claims.map(item => item.claim).join('\n');
   const [first, duplicate] = await Promise.all([analyze(answer), analyze(answer)]);
   assert.deepEqual(first.claims, duplicate.claims);
@@ -66,7 +66,7 @@ test('normal verification uses two Gemini calls, shared searches and duplicate r
 });
 test('extraction failure skips Tavily', async () => { const calls = mockProviders([], { status: 401 }); await assert.rejects(analyze('failure')); assert.equal(calls.tavily, 0); assert.equal(calls.gemini, 1); });
 test('opinions need no search or judgment and no-result search cannot establish falsehood', async () => {
-  const opinions = mockProviders([]);
+  const opinions = mockProviders([], { excludedContent: [{ text: '나는 이 색깔이 좋다.', reason: '의견' }] });
   const empty = await analyze('나는 이 색깔이 좋다.');
   assert.equal(empty.totalClaims, 0);
   assert.equal(opinions.gemini, 1); assert.equal(opinions.tavily, 0);
@@ -102,7 +102,7 @@ test('search only material facts across domains; paraphrases share a fact, disti
     const core = { ...fixture(conclusion), verificationValue: 'CONCLUSION' };
     const duplicated = { ...fixture(repeat), factKey: detail.factKey };
     const context = { ...fixture(background), verificationValue: 'BACKGROUND' };
-    const calls = mockProviders([context, detail, duplicated, core]);
+    const calls = mockProviders([context, detail, duplicated, core], { excludedContent: [{ text: '나는 그 점이 마음에 든다.', reason: '의견' }] });
     const result = await analyze([background, fact, repeat, core.claim, '나는 그 점이 마음에 든다.'].join(' '));
     assert.deepEqual(calls.requests.filter(body => body.query).map(body => body.query), [fact, core.claim]);
     assert.equal(result.totalClaims, 3);
@@ -116,6 +116,35 @@ test('background-only extraction makes no search or judgment call', async () => 
   const result = await analyze(item.claim);
   assert.equal(calls.tavily, 0); assert.equal(calls.gemini, 1);
   assert.equal(result.verifiedClaims, 0); assert.equal(result.unverifiedClaims, 1);
+});
+test('original wording survives correction during extraction and omitted Markdown date is checked', async () => {
+  const original = '0.4kW로 3시간 발전하면 12kWh를 생산한다.';
+  const omitted = '아인슈타인은 **1915년**에 광전 효과를 설명했다.';
+  const answer = `${original}\n${omitted}`;
+  const calls = mockProviders([{ ...fixture(original), claim: '0.4kW로 3시간 발전하면 1.2kWh를 생산한다.' }], {
+    judge(item, prompt) {
+      assert.ok(prompt.includes(answer));
+      assert.equal(item.claim, item.sourceQuote);
+      assert.ok([original, omitted].includes(item.claim));
+      return { claimIndex: item.claimIndex, verdict: 'FALSE', confidence: 90, reason: '원문이 근거와 모순됨', correction: item.claim === original ? '1.2kWh' : '1905년', citations: [{ evidenceIndex: 1, quote: item.evidence[0].content, relation: 'contradicting', identityMatched: true }] };
+    }
+  });
+  const result = await analyze(answer);
+  assert.deepEqual(result.claims.map(item => item.claim), [original, omitted]);
+  assert.equal(result.counts.FALSE, 2);
+  assert.equal(result.coverageFallbackCount, 1);
+  assert.equal(calls.gemini, 2);
+  assert.equal(calls.tavily, 2);
+});
+test('format-stripped quotes resolve to actual original spans, including a missing clause', async () => {
+  const claim = '아인슈타인은 1915년에 광전 효과를 설명했고,';
+  const answer = '아인슈타인은 **1915년**에 광전 효과를 설명했고, 노벨 화학상을 받았다.';
+  const calls = mockProviders([fixture(claim)]);
+  const result = await analyze(answer);
+  assert.equal(result.claims[0].claim, '아인슈타인은 **1915년**에 광전 효과를 설명했고,');
+  assert.equal(result.claims[1].claim, '노벨 화학상을 받았다.');
+  assert.equal(result.coverageFallbackCount, 1);
+  assert.equal(calls.gemini, 2);
 });
 test('blocked domains including subdomains are excluded; concurrent search uses one request', async () => {
   for (const url of ['https://abc.blog.naver.com/a', 'https://example.tistory.com/a', 'https://en.wikipedia.org/a', 'https://cafe.daum.net/a']) assert.equal(isBlockedSource(url), true);
@@ -142,3 +171,4 @@ test('HTTP endpoint preserves success/errors and serves no server secrets', asyn
     }
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
